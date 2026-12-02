@@ -3,14 +3,46 @@
 Фиксы и небольшие улучшения для Ubuntu 24.04 (проверено на Hasee TX9 /
 Clevo N960Kx, ядро 7.0.0-44):
 
+0. [PCIe ASPM и TUXEDO VRAM](#0-pcie-aspm-и-tuxedo-vram) — базовая настройка перед остальными фиксами.
 1. [Звук после сна](#1-звук-после-сна) — зависание resume, звук и Wi-Fi после пробуждения.
 2. [Долгий вход после пароля](#2-долгий-вход-после-пароля) — 20–30 секунд до рабочего стола.
 3. [Закрытие крышки не уходит в сон](#3-закрытие-крышки-не-уходит-в-сон) — ACPI lid workaround.
 4. [Docker не стартует при загрузке](#4-docker-не-стартует-при-загрузке) — опциональное ускорение загрузки.
 
-На этой машине уже применены все фиксы, плюс отключён автозапуск Docker.
+На этой машине уже применены все фиксы, включая `pcie_aspm=off` и
+TUXEDO-пакет VRAM, плюс отключён автозапуск Docker.
 Сводка и текущее состояние: [docs/applied-fixes.md](docs/applied-fixes.md).
 Разбор ACPI и известных проблем: [docs/acpi-notes.md](docs/acpi-notes.md).
+
+---
+
+## 0. PCIe ASPM и TUXEDO VRAM
+
+Две базовые настройки, которые были на этой машине и теперь воспроизводятся
+скриптом:
+
+- **`pcie_aspm=off`** — известный Clevo-воркэраунд от случайных зависаний
+  (проблемы PCIe ASPM). На этой машине параметр уже был в `/etc/default/grub`;
+  скрипт добавляет его через `/etc/default/grub.d/10-pcie-aspm-off.cfg`, если
+  его ещё нет.
+- **`tuxedo-fix-nvidia-preserve-vram-suspend`** — пакет TUXEDO, добавляет:
+  ```
+  nvidia.NVreg_PreserveVideoMemoryAllocations=1
+  nvidia.NVreg_TemporaryFilePath=/var/tmp
+  ```
+  чтобы не было артефактов/глюков графики после suspend/resume. Если
+  репозиторий TUXEDO не настроен, скрипт скачивает официальный
+  `tuxedo-repository` и настраивает его.
+
+```bash
+sudo ./install-prereqs.sh              # применить оба
+sudo ./install-prereqs.sh --dry-run    # показать, что будет сделано
+sudo ./install-prereqs.sh --no-pcie    # только TUXEDO-пакет
+sudo ./install-prereqs.sh --no-tuxedo  # только pcie_aspm=off
+sudo ./install-prereqs.sh --uninstall  # убрать pcie_aspm drop-in
+```
+
+Перезагрузка нужна, чтобы параметры ядра применились.
 
 ---
 
@@ -351,6 +383,9 @@ sudo ./docker-off.sh --enable   # вернуть автозапуск
 
 Fixes and tweaks for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
 
+0. **PCIe ASPM + TUXEDO VRAM** — `pcie_aspm=off` (Clevo freeze workaround)
+   and the TUXEDO `tuxedo-fix-nvidia-preserve-vram-suspend` package; the
+   script bootstraps the TUXEDO repository if it is missing.
 1. **Sound after suspend** — the Intel HDA reset is run in a detached
    `systemd-run --no-block` unit, so a hung `snd_hda_intel` cannot block the
    resume pipeline (which otherwise leaves NetworkManager asleep and Wi-Fi
@@ -379,6 +414,7 @@ regulatory domain, power-manager conflict).
 Install:
 
 ```bash
+sudo ./install-prereqs.sh
 sudo apt install ./sound-fix_1.1_all.deb
 sudo apt install ./login-fix_1.0_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
@@ -391,4 +427,6 @@ Rollback:
 ```bash
 sudo apt remove hasee-tx9-sound-fix login-fix hasee-tx9-lid-suspend
 sudo ./docker-off.sh --enable
+sudo ./install-prereqs.sh --uninstall
+sudo apt remove tuxedo-fix-nvidia-preserve-vram-suspend   # optional
 ```

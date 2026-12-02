@@ -12,11 +12,47 @@ BIOS: INSYDE 1.07.14 (2022-05-18)
 
 | # | Фикс | Пакет / скрипт | Что делает | Статус |
 |---|---|---|---|---|
+| 0 | PCIe ASPM + TUXEDO VRAM | `install-prereqs.sh` | `pcie_aspm=off` + TUXEDO `tuxedo-fix-nvidia-preserve-vram-suspend` | применён |
 | 1 | Звук после сна | `hasee-tx9-sound-fix 1.1` | HDA reset в detached `systemd-run` + NM resume guard | установлен |
 | 2 | Долгий вход | `login-fix 1.0` | кэш EDID панели + отключение Intel `DP-1`/`DP-2` | установлен |
 | 3 | Крышка не усыпляет | `hasee-tx9-lid-suspend 1.0` | polling ACPI lid + `systemctl suspend` | установлен |
 | 4 | Docker не стартует | `docker-off.sh` | `docker.service`/`containerd.service` disabled, `docker.socket` enabled | применён |
 | 5 | NetworkManager после сна | часть `hasee-tx9-sound-fix 1.1` | `zz-nm-resume`: если NM остался `asleep`, перезапуск | установлен |
+
+## 0. PCIe ASPM и TUXEDO VRAM
+
+Две базовые настройки, которые уже были на машине и теперь воспроизводятся
+скриптом `install-prereqs.sh`:
+
+- **`pcie_aspm=off`** — известный Clevo-воркэраунд от случайных зависаний
+  (проблемы PCIe ASPM). На этой машине уже был в `/etc/default/grub`;
+  скрипт добавляет его через `/etc/default/grub.d/10-pcie-aspm-off.cfg`,
+  если параметра ещё нет.
+- **`tuxedo-fix-nvidia-preserve-vram-suspend`** — пакет TUXEDO, добавляет
+  в cmdline:
+  ```
+  nvidia.NVreg_PreserveVideoMemoryAllocations=1
+  nvidia.NVreg_TemporaryFilePath=/var/tmp
+  ```
+  чтобы не было артефактов/глюков графики после suspend/resume. Если
+  репозиторий TUXEDO не настроен, скрипт скачивает официальный
+  `tuxedo-repository` и настраивает его.
+
+Текущее состояние:
+
+```
+pcie_aspm=off                         (в /proc/cmdline)
+tuxedo-fix-nvidia-preserve-vram-suspend 1.0.6 (installed)
+/etc/default/grub.d/50-tuxedo-fix-nvidia-preserve-vram-suspend.cfg
+```
+
+Проверка:
+
+```bash
+cat /proc/cmdline | grep -o 'pcie_aspm=off'
+cat /proc/cmdline | grep -o 'nvidia.NVreg_PreserveVideoMemoryAllocations=1'
+dpkg -s tuxedo-fix-nvidia-preserve-vram-suspend | grep Version
+```
 
 ## 1. Звук после сна
 
@@ -124,18 +160,15 @@ docker.socket       enabled
 Контейнеры, запущенные сейчас, продолжат работать до перезагрузки; после
 неё Docker не стартует, пока его не запустить вручную.
 
-## 5. Что было до этих фиксов
+## 5. Что осталось без изменений
 
-- `pcie_aspm=off` уже был в cmdline — известный Clevo-воркэраунд от
-  случайных зависаний/проблем PCIe ASPM. Мы его не меняли.
-- `50-tuxedo-fix-nvidia-preserve-vram-suspend.cfg` — пакет TUXEDO,
-  не наш фикс.
 - `tccd`, `thermald`, `power-profiles-daemon` все активны; это известный
   конфликт (см. [acpi-notes.md](acpi-notes.md)), но мы его не отключали.
 
 ## Как воспроизвести на чистой системе
 
 ```bash
+sudo ./install-prereqs.sh
 sudo apt install ./sound-fix_1.1_all.deb
 sudo apt install ./login-fix_1.0_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
@@ -152,6 +185,8 @@ sudo reboot
 ```bash
 sudo apt remove hasee-tx9-sound-fix login-fix hasee-tx9-lid-suspend
 sudo ./docker-off.sh --enable
+sudo ./install-prereqs.sh --uninstall
+sudo apt remove tuxedo-fix-nvidia-preserve-vram-suspend   # optional
 sudo reboot
 ```
 
