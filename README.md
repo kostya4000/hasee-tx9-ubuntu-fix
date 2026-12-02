@@ -1,11 +1,16 @@
 # Hasee TX9 / Clevo N960Kx — Ubuntu fixes
 
-Два независимых фикса для Ubuntu 24.04 (проверено на Hasee TX9 / Clevo N960Kx,
-ядро 7.0.0-44):
+Фиксы и небольшие улучшения для Ubuntu 24.04 (проверено на Hasee TX9 /
+Clevo N960Kx, ядро 7.0.0-44):
 
 1. [Звук после сна](#1-звук-после-сна) — зависание resume, звук и Wi-Fi после пробуждения.
 2. [Долгий вход после пароля](#2-долгий-вход-после-пароля) — 20–30 секунд до рабочего стола.
 3. [Закрытие крышки не уходит в сон](#3-закрытие-крышки-не-уходит-в-сон) — ACPI lid workaround.
+4. [Docker не стартует при загрузке](#4-docker-не-стартует-при-загрузке) — опциональное ускорение загрузки.
+
+На этой машине уже применены все фиксы, плюс отключён автозапуск Docker.
+Сводка и текущее состояние: [docs/applied-fixes.md](docs/applied-fixes.md).
+Разбор ACPI и известных проблем: [docs/acpi-notes.md](docs/acpi-notes.md).
 
 ---
 
@@ -43,18 +48,19 @@ systemd-run --no-block --collect /bin/sh -c '...remove...rescan...'
 Поэтому даже если `snd_hda_intel` снова зависнет, resume завершится,
 NetworkManager проснётся, а звук восстановится отдельно.
 
-Опционально ставится `zz-nm-resume` — страховка: если NetworkManager всё же
-остался в `asleep`, он перезапускается через 10 секунд после resume.
+`zz-nm-resume` — страховка: если NetworkManager всё же остался в `asleep`,
+он перезапускается через 10 секунд после resume. В `.deb` 1.1 она ставится
+по умолчанию; при установке скриптом добавьте `--with-nm`.
 
 Адрес Intel HDA определяется автоматически (на TX9 это `0000:00:1f.3`).
 
 ### Установка
 
 ```bash
-# .deb (рекомендуется)
-sudo apt install ./sound-fix_1.0_all.deb
+# .deb (рекомендуется; ставит и sound hook, и zz-nm-resume)
+sudo apt install ./sound-fix_1.1_all.deb
 
-# или скриптом
+# или скриптом (только sound hook)
 sudo ./install-sound-fix.sh
 ```
 
@@ -301,14 +307,55 @@ sudo ./install-lid-suspend.sh --uninstall
 
 ---
 
+## 4. Docker не стартует при загрузке
+
+Docker не нужен при загрузке: отключены `docker.service` и
+`containerd.service`, а `docker.socket` оставлен включённым для запуска по
+требованию.
+
+```bash
+sudo ./docker-off.sh            # применить
+sudo ./docker-off.sh --status   # статус
+sudo ./docker-off.sh --enable   # вернуть автозапуск
+```
+
+Контейнеры, запущенные сейчас, работают до перезагрузки. После неё Docker
+не стартует, пока его не запустить вручную (`sudo systemctl start docker`
+или `docker ps` через сокет).
+
+---
+
+## 5. Известные ACPI/прошивочные особенности
+
+Кратко:
+
+- **Крышка**: в DSDT `LIDF` никогда не устанавливается, а `_Q0D`/`_Q15`
+  не делают `Notify(LID0)` — только `_Q1B`. Это причина, по которой нужен
+  polling-сервис.
+- **Термозона `TZ0`**: отсутствует `_AL0`; ядро пишет
+  `_AL0 evaluation failure`. Вентиляторы работают через EC/TCC, не через ACPI.
+- **USB-C/Thunderbolt**: в `_Q62` неверный путь `^^^^UBTC` (должно быть
+  `^^^UBTC`); `iasl` сообщает «too many parent prefixes».
+- **Wi-Fi regulatory**: `cfg80211.ieee80211_regdom=00`; в логах
+  `regulatory prevented using AP config, downgraded`. Лечится
+  `sudo iw reg set RU` или параметром ядра `cfg80211.ieee80211_regdom=RU`.
+- **Power**: `thermald --adaptive`, `tccd` и `power-profiles-daemon`
+  активны одновременно — известный конфликт Clevo/TUXEDO.
+
+Подробный разбор, таблица известных проблем и ссылки:
+[docs/acpi-notes.md](docs/acpi-notes.md).
+
+---
+
 ## English summary
 
-Three independent fixes for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
+Fixes and tweaks for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
 
 1. **Sound after suspend** — the Intel HDA reset is run in a detached
    `systemd-run --no-block` unit, so a hung `snd_hda_intel` cannot block the
    resume pipeline (which otherwise leaves NetworkManager asleep and Wi-Fi
-   dead). Optional NetworkManager resume guard: `--with-nm`.
+   dead). The `.deb` 1.1 includes the NetworkManager resume guard; the script
+   adds it with `--with-nm`.
 2. **Slow login** — the internal panel EDID is cached via
    `drm.edid_firmware`, and unused Intel USB-C DP outputs are disabled with
    `video=DP-1:d video=DP-2:d`. This removes the repeated EDID/AUX timeouts
@@ -317,17 +364,25 @@ Three independent fixes for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
    ACPI lid state (`/proc/acpi/button/lid/*/state`) and calls
    `systemctl suspend`; it auto-detects the lid path and disables an old
    `monitor-lid.service` to avoid double suspend.
+4. **Docker at boot** — `docker.service` and `containerd.service` are
+   disabled; `docker.socket` stays enabled for on-demand start.
 
 All fixes survive kernel updates: the login fix uses `/etc/default/grub.d/`
 plus an initramfs hook, and the sound/lid fixes use systemd units/hooks that
 are not kernel-version-specific.
 
+See [docs/applied-fixes.md](docs/applied-fixes.md) for the exact configuration
+applied on this laptop and [docs/acpi-notes.md](docs/acpi-notes.md) for the
+ACPI findings (lid `_Q0D`/`_Q15`, missing `_AL0`, `_Q62` UBTC path,
+regulatory domain, power-manager conflict).
+
 Install:
 
 ```bash
-sudo apt install ./sound-fix_1.0_all.deb
+sudo apt install ./sound-fix_1.1_all.deb
 sudo apt install ./login-fix_1.0_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
+sudo ./docker-off.sh
 # or run the corresponding install-*.sh scripts
 ```
 
@@ -335,4 +390,5 @@ Rollback:
 
 ```bash
 sudo apt remove hasee-tx9-sound-fix login-fix hasee-tx9-lid-suspend
+sudo ./docker-off.sh --enable
 ```

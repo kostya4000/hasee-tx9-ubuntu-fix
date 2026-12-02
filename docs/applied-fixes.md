@@ -1,0 +1,159 @@
+# Что уже применено на этом ноутбуке
+
+Дата: 2026-12-02
+Модель: Hasee TX9 / Clevo N960Kx
+BIOS: INSYDE 1.07.14 (2022-05-18)
+ОС: Ubuntu 24.04.5 LTS, ядро 7.0.0-44-generic
+
+Ниже — список фиксов, которые реально установлены на этой машине, и как их
+воспроизвести на чистой системе.
+
+## Сводка
+
+| # | Фикс | Пакет / скрипт | Что делает | Статус |
+|---|---|---|---|---|
+| 1 | Звук после сна | `hasee-tx9-sound-fix 1.1` | HDA reset в detached `systemd-run` + NM resume guard | установлен |
+| 2 | Долгий вход | `login-fix 1.0` | кэш EDID панели + отключение Intel `DP-1`/`DP-2` | установлен |
+| 3 | Крышка не усыпляет | `hasee-tx9-lid-suspend 1.0` | polling ACPI lid + `systemctl suspend` | установлен |
+| 4 | Docker не стартует | `docker-off.sh` | `docker.service`/`containerd.service` disabled, `docker.socket` enabled | применён |
+| 5 | NetworkManager после сна | часть `hasee-tx9-sound-fix 1.1` | `zz-nm-resume`: если NM остался `asleep`, перезапуск | установлен |
+
+## 1. Звук после сна
+
+**Проблема:** после resume иногда пропадает звук; старый воркэраунд удалял
+Intel HDA в `systemd-sleep` hook. Если `snd_hda_intel` зависал в
+`snd_card_free()`, hook блокировал весь resume, NetworkManager не получал
+`PrepareForSleep(false)`, Wi-Fi оставался «спящим», следующий suspend падал.
+
+**Что сделано:**
+
+- `/usr/lib/systemd/system-sleep/99_restart_sound` — сброс HDA
+  (`0000:00:1f.3`) выполняется отдельным `systemd-run --no-block` юнитом.
+- `/usr/lib/systemd/system-sleep/zz-nm-resume` — через 10 с после resume
+  проверяет `nmcli -t -f STATE general`; если `asleep`, перезапускает
+  NetworkManager.
+- Пакет `hasee-tx9-sound-fix 1.1` ставит оба hook'а (в 1.1 `--with-nm`
+  включён в postinst по умолчанию).
+- Бэкапы старых hook'ов: `/root/sound-fix-backups/<дата>/`.
+
+Проверка:
+
+```bash
+systemctl suspend
+journalctl -b -1 | grep -E 'audio-resume|nm-resume'
+journalctl -b -1 -u NetworkManager | grep 'sleep:'
+```
+
+## 2. Долгий вход (20–30 с после пароля)
+
+**Причина:** полный `xrandr --query` занимал ~2.9 с, потому что:
+
+- EDID встроенной панели перечитывался по DDC (~1.4 с на чтение);
+- неиспользуемые Intel USB-C/Thunderbolt выходы `DP-1`/`DP-2` давали по
+  32 AUX-таймаута (~0.67 с каждый).
+
+**Что сделано:**
+
+- `/lib/firmware/edid/panel.bin` — EDID панели;
+- `/etc/default/grub.d/60-edid-panel.cfg` —
+  `drm.edid_firmware=eDP-1:edid/panel.bin`;
+- `/etc/initramfs-tools/hooks/edid-panel` — кладёт EDID в initramfs;
+- `/etc/default/grub.d/61-disable-usbc-dp.cfg` —
+  `video=DP-1:d video=DP-2:d`;
+- пакет `login-fix 1.0`.
+
+Результат: `xrandr --query` ~0.2 с, вход после пароля ~5–6 с, userspace при
+загрузке ~12.8 с.
+
+Проверка:
+
+```bash
+cat /proc/cmdline | grep -o 'drm.edid_firmware=[^ ]*'
+cat /proc/cmdline | grep -o 'video=[^ ]*'
+time xrandr --query
+```
+
+Важно: если используется USB-C-видео на Intel, ставьте `login-fix` с
+`--no-video` (или уберите `61-disable-usbc-dp.cfg`).
+
+## 3. Крышка не уходит в сон
+
+**Причина:** ACPI/EC-баг. В DSDT `LIDF` никогда не устанавливается, а
+`_Q0D`/`_Q15` (вероятные lid-события EC) уходят в `Notify(SLPB)` или
+Windows-only `WNTY`, а не в `Notify(LID0)`. `Notify(LID0)` есть только в
+`_Q1B`. Поэтому logind не видит закрытие крышки.
+
+**Что сделано:**
+
+- `/usr/local/sbin/lid-suspend` — polling `/proc/acpi/button/lid/*/state`,
+  при `closed` вызывает `systemctl suspend`;
+- `/etc/systemd/system/lid-suspend.service` — `Restart=on-failure`;
+- старый ручной `monitor-lid.service` отключён;
+- старые файлы сохранены в `/root/lid-suspend-backups/<дата>/`;
+- пакет `hasee-tx9-lid-suspend 1.0`.
+
+Проверка:
+
+```bash
+systemctl status lid-suspend.service
+journalctl -t lid-suspend -b
+# закрыть крышку, дождаться сна, открыть:
+journalctl -b -1 | grep lid-suspend
+```
+
+## 4. Docker не стартует при загрузке
+
+Docker не нужен при загрузке. Отключены `docker.service` и
+`containerd.service`; `docker.socket` оставлен включённым, чтобы `docker`
+мог поднять демон по требованию.
+
+```bash
+sudo ./docker-off.sh            # применить
+sudo ./docker-off.sh --status   # статус
+sudo ./docker-off.sh --enable   # вернуть автозапуск
+```
+
+Текущее состояние:
+
+```
+docker.service      disabled
+containerd.service  disabled
+docker.socket       enabled
+```
+
+Контейнеры, запущенные сейчас, продолжат работать до перезагрузки; после
+неё Docker не стартует, пока его не запустить вручную.
+
+## 5. Что было до этих фиксов
+
+- `pcie_aspm=off` уже был в cmdline — известный Clevo-воркэраунд от
+  случайных зависаний/проблем PCIe ASPM. Мы его не меняли.
+- `50-tuxedo-fix-nvidia-preserve-vram-suspend.cfg` — пакет TUXEDO,
+  не наш фикс.
+- `tccd`, `thermald`, `power-profiles-daemon` все активны; это известный
+  конфликт (см. [acpi-notes.md](acpi-notes.md)), но мы его не отключали.
+
+## Как воспроизвести на чистой системе
+
+```bash
+sudo apt install ./sound-fix_1.1_all.deb
+sudo apt install ./login-fix_1.0_all.deb
+sudo apt install ./lid-suspend_1.0_all.deb
+sudo ./docker-off.sh
+sudo reboot
+```
+
+Порядок не важен; `login-fix` и `sound-fix` пересобирают initramfs/GRUB,
+поэтому после установки нужна перезагрузка. `lid-suspend` и `sound-fix`
+начинают работать сразу (sound — со следующего сна).
+
+## Откат
+
+```bash
+sudo apt remove hasee-tx9-sound-fix login-fix hasee-tx9-lid-suspend
+sudo ./docker-off.sh --enable
+sudo reboot
+```
+
+`login-fix`/`sound-fix`/`lid-suspend` postrm удаляют свои файлы; бэкапы
+остаются в `/root/*-backups/`.
