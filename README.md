@@ -5,6 +5,7 @@
 
 1. [Звук после сна](#1-звук-после-сна) — зависание resume, звук и Wi-Fi после пробуждения.
 2. [Долгий вход после пароля](#2-долгий-вход-после-пароля) — 20–30 секунд до рабочего стола.
+3. [Закрытие крышки не уходит в сон](#3-закрытие-крышки-не-уходит-в-сон) — ACPI lid workaround.
 
 ---
 
@@ -214,9 +215,95 @@ sudo ./install-login-fix.sh --uninstall
 
 ---
 
+## 3. Закрытие крышки не уходит в сон
+
+### Проблема
+
+На чистой Ubuntu закрытие крышки ноутбука не уводит систему в сон:
+ACPI-событие не доходит до logind (или `HandleLidSwitch` не срабатывает),
+поэтому ноутбук остаётся включённым.
+
+### Решение
+
+Небольшой сервис `lid-suspend.service` раз в секунду читает состояние
+ACPI-крышки и при `closed` вызывает `systemctl suspend`.
+
+Скрипт сам находит путь (`/proc/acpi/button/lid/*/state`, на TX9 —
+`/proc/acpi/button/lid/LID0/state`), пишет события в journal с тегом
+`lid-suspend` и перезапускается systemd при сбое.
+
+Если на системе уже есть ручной `monitor-lid.service`, установщик/пакет
+отключает его, чтобы не было двух запросов на suspend одновременно.
+
+### Установка
+
+```bash
+# .deb (рекомендуется)
+sudo apt install ./lid-suspend_1.0_all.deb
+
+# или скриптом
+sudo ./install-lid-suspend.sh
+```
+
+Перезагрузка не нужна — сервис запускается сразу.
+
+```bash
+sudo ./install-lid-suspend.sh --dry-run    # показать, что будет сделано
+sudo ./install-lid-suspend.sh --uninstall  # остановить и удалить
+```
+
+### Проверка
+
+```bash
+systemctl status lid-suspend.service
+journalctl -u lid-suspend.service -b
+```
+
+Закрыть крышку, дождаться сна, открыть. После пробуждения:
+
+```bash
+journalctl -b -1 | grep lid-suspend
+```
+
+Ожидаемо:
+
+```
+lid-suspend: using /proc/acpi/button/lid/LID0/state
+lid-suspend: lid state: closed
+lid-suspend: lid closed, suspending
+```
+
+### Откат
+
+```bash
+sudo apt remove hasee-tx9-lid-suspend
+# или
+sudo ./install-lid-suspend.sh --uninstall
+```
+
+### Важно
+
+- Это воркэраунд. Если в вашей системе `logind` сам корректно обрабатывает
+  крышку (`HandleLidSwitch=suspend`), отдельный сервис не нужен.
+- Если хочется, чтобы крышку обрабатывал только скрипт, а logind не мешал,
+  можно добавить в `/etc/systemd/logind.conf.d/10-lid.conf`:
+
+  ```ini
+  [Login]
+  HandleLidSwitch=ignore
+  HandleLidSwitchExternalPower=ignore
+  HandleLidSwitchDocked=ignore
+  ```
+
+  и перезагрузиться. По умолчанию установщик logind не трогает.
+- Старые ручные файлы (`/etc/systemd/system/monitor-lid.service`,
+  `/etc/suspend.sh`) сохраняются в `/root/lid-suspend-backups/<дата-время>/`.
+
+---
+
 ## English summary
 
-Two independent fixes for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
+Three independent fixes for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
 
 1. **Sound after suspend** — the Intel HDA reset is run in a detached
    `systemd-run --no-block` unit, so a hung `snd_hda_intel` cannot block the
@@ -226,20 +313,26 @@ Two independent fixes for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
    `drm.edid_firmware`, and unused Intel USB-C DP outputs are disabled with
    `video=DP-1:d video=DP-2:d`. This removes the repeated EDID/AUX timeouts
    during Xorg startup.
+3. **Lid close does not suspend** — a small `lid-suspend.service` polls the
+   ACPI lid state (`/proc/acpi/button/lid/*/state`) and calls
+   `systemctl suspend`; it auto-detects the lid path and disables an old
+   `monitor-lid.service` to avoid double suspend.
 
-Both fixes use `/etc/default/grub.d/` + an initramfs hook (login) or
-`systemd-sleep` hooks (sound), so they survive kernel updates.
+All fixes survive kernel updates: the login fix uses `/etc/default/grub.d/`
+plus an initramfs hook, and the sound/lid fixes use systemd units/hooks that
+are not kernel-version-specific.
 
 Install:
 
 ```bash
 sudo apt install ./sound-fix_1.0_all.deb
 sudo apt install ./login-fix_1.0_all.deb
+sudo apt install ./lid-suspend_1.0_all.deb
 # or run the corresponding install-*.sh scripts
 ```
 
 Rollback:
 
 ```bash
-sudo apt remove hasee-tx9-sound-fix login-fix
+sudo apt remove hasee-tx9-sound-fix login-fix hasee-tx9-lid-suspend
 ```

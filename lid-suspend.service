@@ -1,0 +1,12 @@
+[Unit]
+Description=Suspend on laptop lid close (ACPI workaround)
+ConditionPathExists=/proc/acpi/button/lid
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lid-suspend
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
