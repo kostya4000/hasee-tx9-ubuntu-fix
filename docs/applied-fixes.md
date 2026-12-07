@@ -18,7 +18,7 @@ BIOS: INSYDE 1.07.14 (2022-05-18)
 | 3 | Крышка не усыпляет | `hasee-tx9-lid-suspend 1.0` | polling ACPI lid + `systemctl suspend` | установлен |
 | 4 | Docker не стартует | `docker-off.sh` | `docker.service`/`containerd.service` disabled, `docker.socket` enabled | применён |
 | 5 | NetworkManager после сна | часть `hasee-tx9-sound-fix 1.1` | `zz-nm-resume`: если NM остался `asleep`, перезапуск | установлен |
-| 6 | TCC температуры CPU/GPU | `patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch` | патч `tccd`: CPU из `coretemp`, GPU из `FANINFO2` | применён |
+| 6 | TCC температуры CPU/GPU | `install-tcc-tempfix.sh` + `patches/...` | патч `tccd`: CPU из `coretemp`, GPU из `FANINFO2` | применён |
 
 ## 0. PCIe ASPM и TUXEDO VRAM
 
@@ -198,8 +198,15 @@ tccd.bak-20261207
 Проверка: CPU-температура в TCC совпадает с `coretemp`, dGPU — с
 `nvidia-smi`; на момент проверки было ~66–75 °C CPU и ~49 °C dGPU.
 
-После обновления TCC патч нужно применять заново — команды сборки и
-установки есть в [README, раздел 5](../README.md#5-tcc-температуры-cpugpu).
+Пересборка и установка автоматизированы:
+
+```bash
+./install-tcc-tempfix.sh
+```
+
+После обновления TCC патч нужно применять заново — скрипт сам определит
+новую версию, соберёт `tccd` и установит его. Ручной порядок действий —
+в [README, раздел 5](../README.md#5-tcc-температуры-cpugpu).
 
 ## 6. Что осталось без изменений
 

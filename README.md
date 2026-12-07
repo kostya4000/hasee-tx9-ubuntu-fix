@@ -393,7 +393,31 @@ patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch
 CPU из `coretemp` (`/sys/class/hwmon/*/name == coretemp`,
 `temp1_input`). GPU остаётся на штатном `FANINFO2`/`temp2`.
 
-### Сборка и установка
+### Автоматически
+
+Скрипт сам определяет установленную версию TCC, клонирует нужный тег,
+применяет патч, собирает `tccd`, делает бэкап и устанавливает его:
+
+```bash
+cd ~/assistent/hasee-tx9-ubuntu-fix
+./install-tcc-tempfix.sh
+```
+
+Полезные варианты:
+
+```bash
+./install-tcc-tempfix.sh --dry-run        # показать план без изменений
+./install-tcc-tempfix.sh --version 3.1.4  # собрать конкретный тег
+./install-tcc-tempfix.sh --build-only     # только собрать, не ставить
+./install-tcc-tempfix.sh --keep-build     # оставить дерево исходников
+./install-tcc-tempfix.sh --rollback       # вернуть последний tccd.bak-*
+```
+
+По умолчанию исходники и готовый бинарник лежат в
+`~/.cache/tcc-tempfix/`. Для установки скрипт использует `sudo`; сам он
+запускается от обычного пользователя.
+
+### Вручную
 
 Нужен Node.js 24 и инструменты сборки:
 
@@ -473,7 +497,14 @@ gdbus call --system --dest com.tuxedocomputers.tccd \
 
 `apt upgrade tuxedo-control-center` заменяет
 `/opt/tuxedo-control-center/.../data/service/tccd` официальным бинарником,
-поэтому патч слетает. После каждого обновления:
+поэтому патч слетает. После каждого обновления проще всего запустить:
+
+```bash
+./install-tcc-tempfix.sh
+```
+
+Скрипт сам определит новую версию, соберёт её и установит. Если он не смог
+применить патч, ниже — ручной порядок действий.
 
 1. Посмотреть новую версию TCC:
    ```bash
@@ -496,6 +527,12 @@ gdbus call --system --dest com.tuxedocomputers.tccd \
 4. Собрать и установить командами выше.
 
 Быстрый откат:
+
+```bash
+./install-tcc-tempfix.sh --rollback
+```
+
+Вручную:
 
 ```bash
 D=/opt/tuxedo-control-center/resources/dist/tuxedo-control-center/data/service
@@ -554,8 +591,9 @@ Fixes and tweaks for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
 5. **TCC CPU/GPU temperatures** — the stock `tccd` reads only `temp2` from
    Clevo `FANINFO`; on N960Kx the CPU temperature is in `byte1`, so TCC shows
    `0 °C` and drives the fans to 100%. The patch reads the CPU package sensor
-   from `coretemp`; rebuild/install instructions are in section 5 and the
-   patch is `patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch`.
+   from `coretemp`; run `./install-tcc-tempfix.sh` to rebuild/install it.
+   Manual instructions are in section 5; the patch is
+   `patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch`.
 
 All kernel-related fixes survive kernel updates: the login fix uses
 `/etc/default/grub.d/` plus an initramfs hook, and the sound/lid fixes use
@@ -576,6 +614,8 @@ sudo apt install ./sound-fix_1.1_all.deb
 sudo apt install ./login-fix_1.0_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
 sudo ./docker-off.sh
+# optional: patched tccd for TCC CPU/GPU temperatures
+./install-tcc-tempfix.sh
 # or run the corresponding install-*.sh scripts
 ```
 
