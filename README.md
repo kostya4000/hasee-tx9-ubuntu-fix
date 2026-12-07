@@ -8,9 +8,12 @@ Clevo N960Kx, ядро 7.0.0-44):
 2. [Долгий вход после пароля](#2-долгий-вход-после-пароля) — 20–30 секунд до рабочего стола.
 3. [Закрытие крышки не уходит в сон](#3-закрытие-крышки-не-уходит-в-сон) — ACPI lid workaround.
 4. [Docker не стартует при загрузке](#4-docker-не-стартует-при-загрузке) — опциональное ускорение загрузки.
+5. [TCC: температуры CPU/GPU](#5-tcc-температуры-cpugpu) — патч `tccd` для Clevo N960Kx.
+6. [Известные ACPI/прошивочные особенности](#6-известные-acpiпрошивочные-особенности).
 
-На этой машине уже применены все фиксы, включая `pcie_aspm=off` и
-TUXEDO-пакет VRAM, плюс отключён автозапуск Docker.
+На этой машине уже применены все фиксы, включая `pcie_aspm=off`,
+TUXEDO-пакет VRAM и патч `tccd` для температур CPU/GPU; автозапуск Docker
+отключён.
 Сводка и текущее состояние: [docs/applied-fixes.md](docs/applied-fixes.md).
 Разбор ACPI и известных проблем: [docs/acpi-notes.md](docs/acpi-notes.md).
 
@@ -357,7 +360,154 @@ sudo ./docker-off.sh --enable   # вернуть автозапуск
 
 ---
 
-## 5. Известные ACPI/прошивочные особенности
+## 5. TCC: температуры CPU/GPU
+
+### Проблема
+
+После обновления **TUXEDO Control Center** до 3.1.4 на N960Kx дашборд
+показывал `0 °C` для CPU и не показывал температуру dGPU, а вентиляторы
+уходили в 100%.
+
+Причина не в `coretemp`, NVIDIA или обновлении драйверов. Официальный
+`tccd` читает температуры вентиляторов из `tuxedo_io` и **всегда берёт
+байт `temp2`** из ответа `FANINFO`:
+
+```text
+Fan1 (CPU): 0x000130ff -> speed=100%, byte1=48 °C, byte2=1 °C
+Fan2 (GPU): 0x002f01ff -> speed=100%, byte1=1 °C,  byte2=47 °C
+Fan3:       0x00000100 -> speed=0%,   byte1=1 °C,  byte2=0 °C
+```
+
+У CPU температура лежит в `byte1`, поэтому `tccd` получает `1 °C`,
+`getNumberTempsAvailable()` возвращает `0`, и TCC выставляет всем датчикам
+`0 °C`. Кулер при этом считает, что температура нулевая, и включает
+максимум.
+
+Патч в этом репозитории:
+
+```text
+patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch
+```
+
+Он добавляет в `FanControlTuxedoIO.getFanTemperature()` чтение температуры
+CPU из `coretemp` (`/sys/class/hwmon/*/name == coretemp`,
+`temp1_input`). GPU остаётся на штатном `FANINFO2`/`temp2`.
+
+### Сборка и установка
+
+Нужен Node.js 24 и инструменты сборки:
+
+```bash
+sudo apt install build-essential
+# если Node.js ещё нет или версия < 24:
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+node --version   # v24.x
+```
+
+Собрать `tccd` из исходников TCC 3.1.4 с патчем:
+
+```bash
+cd ~/assistent/hasee-tx9-ubuntu-fix
+
+TCC_VERSION=3.1.4
+BUILD=/tmp/tcc-$TCC_VERSION
+
+git clone --depth=1 --branch v$TCC_VERSION \
+  https://github.com/tuxedocomputers/tuxedo-control-center.git "$BUILD"
+cd "$BUILD"
+
+git apply \
+  ~/assistent/hasee-tx9-ubuntu-fix/patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch
+
+# --ignore-scripts: не запускать electron-builder, он для tccd не нужен
+npm ci --ignore-scripts
+
+# нативный модуль TuxedoIOAPI
+npx node-gyp rebuild --release
+
+# tsc + esbuild + pkg -> dist/.../data/service/tccd
+npm run build-service-prod
+```
+
+Проверить сборку:
+
+```bash
+"$BUILD/dist/tuxedo-control-center/data/service/tccd" --version
+# TUXEDO Control Center v3.1.4 ...
+```
+
+Установить с бэкапом текущего бинарника:
+
+```bash
+D=/opt/tuxedo-control-center/resources/dist/tuxedo-control-center/data/service
+sudo cp -a "$D/tccd" "$D/tccd.bak.$(date +%F)"
+sudo install -m 755 \
+  "$BUILD/dist/tuxedo-control-center/data/service/tccd" \
+  "$D/tccd"
+sudo systemctl restart tccd
+```
+
+Проверка:
+
+```bash
+systemctl status tccd
+journalctl -u tccd -b --no-pager | tail -30
+
+# включить сбор сенсоров, как это делает открытый дашборд
+busctl --system call com.tuxedocomputers.tccd \
+  /com/tuxedocomputers/tccd \
+  com.tuxedocomputers.tccd SetSensorDataCollectionStatus b true
+
+gdbus call --system --dest com.tuxedocomputers.tccd \
+  --object-path /com/tuxedocomputers/tccd \
+  --method com.tuxedocomputers.tccd.GetFanDataJSON
+```
+
+В JSON `cpu.temp.data` и `gpu1.temp.data` должны быть нормальными
+температурами (например, 60–80 и 40–55), а не `0`/`1`. В дашборде CPU
+температура должна совпадать с `sensors`/`coretemp`, dGPU — с
+`nvidia-smi`.
+
+### После обновления TCC
+
+`apt upgrade tuxedo-control-center` заменяет
+`/opt/tuxedo-control-center/.../data/service/tccd` официальным бинарником,
+поэтому патч слетает. После каждого обновления:
+
+1. Посмотреть новую версию TCC:
+   ```bash
+   /opt/tuxedo-control-center/resources/dist/tuxedo-control-center/data/service/tccd --version
+   ```
+2. Повторить сборку из тега этой версии (`v3.2.0`, `v3.2.1` и т.д.):
+   ```bash
+   TCC_VERSION=3.2.0   # заменить на актуальную версию
+   BUILD=/tmp/tcc-$TCC_VERSION
+   git clone --depth=1 --branch v$TCC_VERSION \
+     https://github.com/tuxedocomputers/tuxedo-control-center.git "$BUILD"
+   cd "$BUILD"
+   git apply --3way \
+     ~/assistent/hasee-tx9-ubuntu-fix/patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch
+   ```
+3. Если `git apply` не применился из-за изменений в
+   `FanControlTuxedoIO.ts`, перенесите вручную блок чтения `coretemp` из
+   патча в метод `getFanTemperature()` (это небольшой фрагмент в начале
+   метода).
+4. Собрать и установить командами выше.
+
+Быстрый откат:
+
+```bash
+D=/opt/tuxedo-control-center/resources/dist/tuxedo-control-center/data/service
+sudo install -m 755 "$D/tccd.bak.YYYY-MM-DD" "$D/tccd"
+sudo systemctl restart tccd
+```
+
+Патч меняет только `tccd`; GUI (`app.asar`) остаётся официальным.
+
+---
+
+## 6. Известные ACPI/прошивочные особенности
 
 Кратко:
 
@@ -401,10 +551,17 @@ Fixes and tweaks for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
    `monitor-lid.service` to avoid double suspend.
 4. **Docker at boot** — `docker.service` and `containerd.service` are
    disabled; `docker.socket` stays enabled for on-demand start.
+5. **TCC CPU/GPU temperatures** — the stock `tccd` reads only `temp2` from
+   Clevo `FANINFO`; on N960Kx the CPU temperature is in `byte1`, so TCC shows
+   `0 °C` and drives the fans to 100%. The patch reads the CPU package sensor
+   from `coretemp`; rebuild/install instructions are in section 5 and the
+   patch is `patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch`.
 
-All fixes survive kernel updates: the login fix uses `/etc/default/grub.d/`
-plus an initramfs hook, and the sound/lid fixes use systemd units/hooks that
-are not kernel-version-specific.
+All kernel-related fixes survive kernel updates: the login fix uses
+`/etc/default/grub.d/` plus an initramfs hook, and the sound/lid fixes use
+systemd units/hooks that are not kernel-version-specific. The TCC patch is
+the exception: `apt upgrade tuxedo-control-center` overwrites `tccd`, so it
+must be rebuilt after each TCC update (section 5).
 
 See [docs/applied-fixes.md](docs/applied-fixes.md) for the exact configuration
 applied on this laptop and [docs/acpi-notes.md](docs/acpi-notes.md) for the

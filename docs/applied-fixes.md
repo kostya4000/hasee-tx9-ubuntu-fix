@@ -1,6 +1,6 @@
 # Что уже применено на этом ноутбуке
 
-Дата: 2026-12-02
+Дата: 2026-12-07
 Модель: Hasee TX9 / Clevo N960Kx
 BIOS: INSYDE 1.07.14 (2022-05-18)
 ОС: Ubuntu 24.04.5 LTS, ядро 7.0.0-44-generic
@@ -18,6 +18,7 @@ BIOS: INSYDE 1.07.14 (2022-05-18)
 | 3 | Крышка не усыпляет | `hasee-tx9-lid-suspend 1.0` | polling ACPI lid + `systemctl suspend` | установлен |
 | 4 | Docker не стартует | `docker-off.sh` | `docker.service`/`containerd.service` disabled, `docker.socket` enabled | применён |
 | 5 | NetworkManager после сна | часть `hasee-tx9-sound-fix 1.1` | `zz-nm-resume`: если NM остался `asleep`, перезапуск | установлен |
+| 6 | TCC температуры CPU/GPU | `patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch` | патч `tccd`: CPU из `coretemp`, GPU из `FANINFO2` | применён |
 
 ## 0. PCIe ASPM и TUXEDO VRAM
 
@@ -160,7 +161,47 @@ docker.socket       enabled
 Контейнеры, запущенные сейчас, продолжат работать до перезагрузки; после
 неё Docker не стартует, пока его не запустить вручную.
 
-## 5. Что осталось без изменений
+## 5. TCC: температуры CPU/GPU
+
+**Проблема:** после обновления TCC до 3.1.4 дашборд показывал `0 °C` для
+CPU и не показывал dGPU; кулеры уходили в 100%.
+
+**Причина:** официальный `tccd` читает только `temp2` из Clevo `FANINFO`.
+На N960Kx EC отдаёт:
+
+```text
+Fan1 (CPU): 0x000130ff -> byte1=48 °C, byte2=1 °C
+Fan2 (GPU): 0x002f01ff -> byte1=1 °C,  byte2=47 °C
+Fan3:       0x00000100 -> byte1=1 °C,  byte2=0 °C
+```
+
+CPU-температура лежит в `byte1`, поэтому `tccd` получал `1 °C`, а
+`getNumberTempsAvailable()` возвращал `0` — все датчики становились `0 °C`.
+
+**Что сделано:** `tccd` 3.1.4 пересобран из исходников с патчем
+`patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch`. Для
+`fanIndex === 0` температура читается из `coretemp`, для GPU используется
+штатный `FANINFO2`/`temp2`.
+
+Установленный бинарник:
+
+```text
+/opt/tuxedo-control-center/resources/dist/tuxedo-control-center/data/service/tccd
+```
+
+Официальный 3.1.4 сохранён рядом:
+
+```text
+tccd.bak-20261207
+```
+
+Проверка: CPU-температура в TCC совпадает с `coretemp`, dGPU — с
+`nvidia-smi`; на момент проверки было ~66–75 °C CPU и ~49 °C dGPU.
+
+После обновления TCC патч нужно применять заново — команды сборки и
+установки есть в [README, раздел 5](../README.md#5-tcc-температуры-cpugpu).
+
+## 6. Что осталось без изменений
 
 - `tccd`, `thermald`, `power-profiles-daemon` все активны; это известный
   конфликт (см. [acpi-notes.md](acpi-notes.md)), но мы его не отключали.
@@ -179,6 +220,9 @@ sudo reboot
 Порядок не важен; `login-fix` и `sound-fix` пересобирают initramfs/GRUB,
 поэтому после установки нужна перезагрузка. `lid-suspend` и `sound-fix`
 начинают работать сразу (sound — со следующего сна).
+
+TCC-патч ставится отдельно — пересборкой `tccd` по инструкции из
+[README, раздел 5](../README.md#5-tcc-температуры-cpugpu).
 
 ## Откат
 

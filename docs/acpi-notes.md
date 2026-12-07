@@ -133,7 +133,7 @@ ACPI Error: AE_NOT_FOUND, During name lookup/catalog
 | Wi-Fi regulatory `00` | Да | `cfg80211.ieee80211_regdom=00`, в логах `regulatory prevented using AP config, downgraded`. Лечится `sudo iw reg set RU` или `cfg80211.ieee80211_regdom=RU`. |
 | PCIe ASPM: случайные зависания | Уже обойдено | В cmdline стоит `pcie_aspm=off` — известный Clevo-воркэраунд. |
 | Конфликт `thermald`/`tccd`/`power-profiles-daemon` | Да | Сейчас активны все три; `thermald --adaptive` может держать ~23 Вт и конфликтовать с TCC. Стоит оставить один менеджер. |
-| TCC не показывает fan/temp | Возможно | Связано с отсутствующим `_AL0`. Community-замены: [p-fpv/clevo-n960kx-control-center-slop](https://github.com/p-fpv/clevo-n960kx-control-center-slop), [agramian/clevo-fan-control](https://github.com/agramian/clevo-fan-control). |
+| TCC не показывает fan/temp | Да, исправлено | Не связано с `_AL0`: официальный `tccd` читает только `temp2` из `FANINFO`, а на N960Kx CPU-температура лежит в `byte1`. Патч: [`patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch`](../patches/tuxedo-control-center/n960kx-coretemp-3.1.4.patch), инструкция: [README §5](../README.md#5-tcc-температуры-cpugpu). Community-замены: [p-fpv/clevo-n960kx-control-center-slop](https://github.com/p-fpv/clevo-n960kx-control-center-slop), [agramian/clevo-fan-control](https://github.com/agramian/clevo-fan-control). |
 | Wi-Fi Realtek 8821: 2.4 ГГц / 30 Мбит | Нет | Вариант из [4PDA](https://4pda.to/forum/index.php?showtopic=1069050); у нас Intel AX201. |
 | BIOS/EC-моды | Не баг | B107014, 140W VBIOS, разблокировка advanced-меню: [NotebookTalk](https://notebooktalk.net/topic/965-clevo-n960kx-n960kr-thread-bios-unlock-cooling-mods-etc/), [lalaki.cn](https://lalaki.cn/fw/). У нас 1.07.14. |
 

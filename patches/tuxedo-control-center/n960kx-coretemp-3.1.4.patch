@@ -1,0 +1,50 @@
+diff --git a/src/service-app/classes/FanControlTuxedoIO.ts b/src/service-app/classes/FanControlTuxedoIO.ts
+index 98b1a92..dfd496c 100644
+--- a/src/service-app/classes/FanControlTuxedoIO.ts
++++ b/src/service-app/classes/FanControlTuxedoIO.ts
+@@ -17,6 +17,7 @@
+  * along with TUXEDO Control Center.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ 
++import * as fs from 'node:fs';
+ import type { ObjWrapper } from '../../native-lib/TuxedoIOAPI';
+ import { TuxedoIOAPI as ioAPI } from '../../native-lib/TuxedoIOAPI';
+ import { FanControlBaseClass } from './FanControlBaseClass';
+@@ -102,6 +103,37 @@ export class FanControlTuxedoIO extends FanControlBaseClass {
+     }
+ 
+     public async getFanTemperature(fanIndex: number, logging?: boolean): Promise<number> {
++        // Clevo N960Kx does not report a usable CPU temperature in FANINFO1
++        // byte 2 (it returns 1), so read the package sensor from coretemp.
++        if (fanIndex === 0) {
++            try {
++                const hwmons = await fs.promises.readdir('/sys/class/hwmon');
++
++                for (const hw of hwmons) {
++                    try {
++                        const name = (
++                            await fs.promises.readFile(`/sys/class/hwmon/${hw}/name`, 'utf8')
++                        ).trim();
++
++                        if (name === 'coretemp') {
++                            const temp = (
++                                await fs.promises.readFile(`/sys/class/hwmon/${hw}/temp1_input`, 'utf8')
++                            ).trim();
++                            const value = Number.parseInt(temp, 10);
++
++                            if (!Number.isNaN(value)) {
++                                return Math.round(value / 1000);
++                            }
++                        }
++                    } catch {
++                        // ignore and fall back to tuxedo_io
++                    }
++                }
++            } catch {
++                // fall back to tuxedo_io
++            }
++        }
++
+         const currentTemperatureCelcius: ObjWrapper<number> = { value: -1 };
+         const tempReadSuccess: boolean = ioAPI.getFanTemperature(fanIndex, currentTemperatureCelcius);
+ 
