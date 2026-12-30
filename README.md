@@ -166,11 +166,20 @@ sudo ./install-sound-fix.sh --uninstall
 1. **EDID встроенной панели** перечитывался по DDC при каждом полном
    `xrandr`-запросе (~1.4 с на чтение). Загрузка/логин делают несколько
    таких запросов.
-2. **Неиспользуемые USB-C/Thunderbolt DP-выходы Intel** `DP-1` и `DP-2`
-   давали по **32 AUX-таймаута** (~0.67 с каждый) при каждом опросе.
+2. **Неиспользуемые USB-C/Thunderbolt DP-выходы Intel** давали по
+   **32 AUX-таймаута** (~0.67 с каждый) при каждом опросе.
 
 NVIDIA и физические HDMI/mini-DP здесь ни при чём: все 10 выходов NVIDIA
 опрашиваются за ~5 мс.
+
+Важно: **имена DRM-коннекторов зависят от порядка загрузки драйверов**.
+На ядре 7.0.0-44 Intel-выходы назывались `eDP-1`, `DP-1`, `DP-2`, а после
+обновления до 7.0.0-56 `nvidia-drm` стал регистрироваться раньше `i915`,
+и они стали `eDP-2`, `DP-5`, `DP-6`. Из-за этого старые параметры
+`drm.edid_firmware=eDP-1:...` и `video=DP-1:d video=DP-2:d` перестали
+работать (второй даже отключал выходы NVIDIA), и долгий вход вернулся.
+Начиная с `login-fix 1.1` скрипт сам определяет имена из
+`/sys/class/drm` при установке.
 
 ### Решение
 
@@ -178,23 +187,30 @@ NVIDIA и физические HDMI/mini-DP здесь ни при чём: вс�
    добавляется:
 
    ```
-   drm.edid_firmware=eDP-1:edid/panel.bin
+   drm.edid_firmware=<текущий eDP>:edid/panel.bin
    ```
 
-2. Неиспользуемые выходы Intel отключаются:
+   Сейчас это `eDP-2`; на старом ядре было `eDP-1`.
+
+2. Неиспользуемые (первые два) DP-выхода Intel отключаются:
 
    ```
-   video=DP-1:d video=DP-2:d
+   video=<DP-A>:d video=<DP-B>:d
    ```
+
+   Сейчас это `video=DP-5:d video=DP-6:d`; на старом ядре было
+   `video=DP-1:d video=DP-2:d`.
 
 Оба параметра лежат в `/etc/default/grub.d/`, плюс ставится hook для
-initramfs — поэтому фикс **автоматически переживает обновления ядра**.
+initramfs. Имена коннекторов определяются при установке, поэтому после
+обновления ядра, которое меняет их нумерацию, нужно один раз перезапустить
+`sudo login-fix` (или переустановить `.deb`) и перезагрузиться.
 
 ### Установка
 
 ```bash
 # .deb (рекомендуется)
-sudo apt install ./login-fix_1.0_all.deb
+sudo apt install ./login-fix_1.1_all.deb
 sudo reboot
 
 # или скриптом
@@ -245,8 +261,12 @@ sudo ./install-login-fix.sh --uninstall
 ### Важно
 
 - Если используется **видео через USB-C/Thunderbolt** на встроенной графике
-  Intel, ставьте с `--no-video`: иначе `DP-1`/`DP-2` будут отключены.
+  Intel, ставьте с `--no-video`: иначе первые два DP-выхода Intel (сейчас
+  `DP-5`/`DP-6`, на старом ядре `DP-1`/`DP-2`) будут отключены.
   HDMI и оба mini-DP (на NVIDIA) не затрагиваются.
+- Если после обновления ядра снова стал долгим вход, сравните
+  `/proc/cmdline` с текущими именами в `/sys/class/drm/card*-*` и
+  перезапустите `sudo login-fix` — скрипт подставит актуальные коннекторы.
 - EDID считывается с текущей панели при установке. Если панель/ноутбук другой,
   скрипт попробует найти подключённый `eDP-*`; при отсутствии EDID EDID-часть
   пропускается с предупреждением.
@@ -579,9 +599,11 @@ Fixes and tweaks for Hasee TX9 / Clevo N960Kx on Ubuntu 24.04:
    dead). The `.deb` 1.1 includes the NetworkManager resume guard; the script
    adds it with `--with-nm`.
 2. **Slow login** — the internal panel EDID is cached via
-   `drm.edid_firmware`, and unused Intel USB-C DP outputs are disabled with
-   `video=DP-1:d video=DP-2:d`. This removes the repeated EDID/AUX timeouts
-   during Xorg startup.
+   `drm.edid_firmware`, and the first two Intel USB-C DP outputs are disabled
+   with `video=<connector>:d`. Connector names are auto-detected from
+   `/sys/class/drm` because they shift with driver load order (eDP-1/DP-1/DP-2
+   on kernel 7.0.0-44 became eDP-2/DP-5/DP-6 on 7.0.0-56). This removes the
+   repeated EDID/AUX timeouts during Xorg startup.
 3. **Lid close does not suspend** — a small `lid-suspend.service` polls the
    ACPI lid state (`/proc/acpi/button/lid/*/state`) and calls
    `systemctl suspend`; it auto-detects the lid path and disables an old
@@ -611,7 +633,7 @@ Install:
 ```bash
 sudo ./install-prereqs.sh
 sudo apt install ./sound-fix_1.1_all.deb
-sudo apt install ./login-fix_1.0_all.deb
+sudo apt install ./login-fix_1.1_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
 sudo ./docker-off.sh
 # optional: patched tccd for TCC CPU/GPU temperatures

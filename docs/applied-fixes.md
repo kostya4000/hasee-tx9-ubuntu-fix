@@ -1,9 +1,10 @@
 # Что уже применено на этом ноутбуке
 
-Дата: 2026-12-07
+Дата: 2026-12-30
 Модель: Hasee TX9 / Clevo N960Kx
 BIOS: INSYDE 1.07.14 (2022-05-18)
-ОС: Ubuntu 24.04.5 LTS, ядро 7.0.0-44-generic
+ОС: Ubuntu 24.04.5 LTS, ядро 7.0.0-56-generic (на 7.0.0-44 имена
+DRM-коннекторов Intel были другими — см. раздел 2)
 
 Ниже — список фиксов, которые реально установлены на этой машине, и как их
 воспроизвести на чистой системе.
@@ -14,7 +15,7 @@ BIOS: INSYDE 1.07.14 (2022-05-18)
 |---|---|---|---|---|
 | 0 | PCIe ASPM + TUXEDO VRAM | `install-prereqs.sh` | `pcie_aspm=off` + TUXEDO `tuxedo-fix-nvidia-preserve-vram-suspend` | применён |
 | 1 | Звук после сна | `hasee-tx9-sound-fix 1.1` | HDA reset в detached `systemd-run` + NM resume guard | установлен |
-| 2 | Долгий вход | `login-fix 1.0` | кэш EDID панели + отключение Intel `DP-1`/`DP-2` | установлен |
+| 2 | Долгий вход | `login-fix 1.1` | кэш EDID панели + отключение неиспользуемых Intel DP (имена определяются из `/sys/class/drm`) | установлен |
 | 3 | Крышка не усыпляет | `hasee-tx9-lid-suspend 1.0` | polling ACPI lid + `systemctl suspend` | установлен |
 | 4 | Docker не стартует | `docker-off.sh` | `docker.service`/`containerd.service` disabled, `docker.socket` enabled | применён |
 | 5 | NetworkManager после сна | часть `hasee-tx9-sound-fix 1.1` | `zz-nm-resume`: если NM остался `asleep`, перезапуск | установлен |
@@ -83,24 +84,31 @@ journalctl -b -1 -u NetworkManager | grep 'sleep:'
 
 ## 2. Долгий вход (20–30 с после пароля)
 
-**Причина:** полный `xrandr --query` занимал ~2.9 с, потому что:
+**Причина:** полный `xrandr --query` занимал ~2.9–3.8 с, потому что:
 
 - EDID встроенной панели перечитывался по DDC (~1.4 с на чтение);
-- неиспользуемые Intel USB-C/Thunderbolt выходы `DP-1`/`DP-2` давали по
-  32 AUX-таймаута (~0.67 с каждый).
+- неиспользуемые Intel USB-C/Thunderbolt выходы давали по 32 AUX-таймаута
+  (~0.67 с каждый).
+
+Имена DRM-коннекторов Intel зависят от порядка загрузки `nvidia-drm`/`i915`.
+На 7.0.0-44 это были `eDP-1` и `DP-1`/`DP-2`, а на 7.0.0-56 — уже `eDP-2`
+и `DP-5`/`DP-6`. Старый `login-fix 1.0` продолжал подставлять старые имена,
+поэтому после обновления ядра долгий вход вернулся.
 
 **Что сделано:**
 
 - `/lib/firmware/edid/panel.bin` — EDID панели;
-- `/etc/default/grub.d/60-edid-panel.cfg` —
-  `drm.edid_firmware=eDP-1:edid/panel.bin`;
+- `/etc/default/grub.d/60-edid-panel.cfg` — сейчас
+  `drm.edid_firmware=eDP-2:edid/panel.bin`;
 - `/etc/initramfs-tools/hooks/edid-panel` — кладёт EDID в initramfs;
-- `/etc/default/grub.d/61-disable-usbc-dp.cfg` —
-  `video=DP-1:d video=DP-2:d`;
-- пакет `login-fix 1.0`.
+- `/etc/default/grub.d/61-disable-usbc-dp.cfg` — сейчас
+  `video=DP-5:d video=DP-6:d`;
+- пакет `login-fix 1.1`: имена коннекторов определяются из `/sys/class/drm`
+  при установке, а не захардкожены.
 
-Результат: `xrandr --query` ~0.2 с, вход после пароля ~5–6 с, userspace при
-загрузке ~12.8 с.
+Результат: `xrandr --query` ~0.2–0.3 с, вход после пароля ~5–6 с, userspace
+при загрузке ~12.8 с. После обновления ядра/драйвера, меняющего нумерацию
+коннекторов, перезапустите `sudo login-fix` и перезагрузитесь.
 
 Проверка:
 
@@ -218,7 +226,7 @@ tccd.bak-20261207
 ```bash
 sudo ./install-prereqs.sh
 sudo apt install ./sound-fix_1.1_all.deb
-sudo apt install ./login-fix_1.0_all.deb
+sudo apt install ./login-fix_1.1_all.deb
 sudo apt install ./lid-suspend_1.0_all.deb
 sudo ./docker-off.sh
 sudo reboot

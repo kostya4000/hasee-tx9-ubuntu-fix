@@ -6,13 +6,15 @@
 #      drm.edid_firmware=<connector>:edid/panel.bin to the kernel command line.
 #      Without this, the modesetting driver re-reads the panel EDID over DDC
 #      on every full xrandr query (several seconds on this panel).
-#   2. Disables unused Intel USB-C/Thunderbolt DP outputs (DP-1, DP-2) with
-#      video=DP-1:d video=DP-2:d.  Each probe causes 32 DP AUX timeouts
-#      (~0.67 s), which makes every full xrandr query slow.
-#      Physical HDMI / mini-DP ports are on the NVIDIA GPU and are not touched.
+#   2. Disables the unused Intel USB-C/Thunderbolt DP outputs with
+#      video=<connector>:d.  Each probe causes 32 DP AUX timeouts (~0.67 s),
+#      which makes every full xrandr query slow.  Physical HDMI / mini-DP
+#      ports are not touched.
 #
-# Both settings live in /etc/default/grub.d/ and an initramfs hook, so they
-# survive kernel updates automatically.
+# Connector names are auto-detected from /sys/class/drm: they change when
+# nvidia-drm and i915 register in a different order after a kernel update
+# (e.g. eDP-1/DP-1/DP-2 on 7.0.0-44 became eDP-2/DP-5/DP-6 on 7.0.0-56).
+# Both settings live in /etc/default/grub.d/ and an initramfs hook.
 #
 # Usage:
 #   sudo ./install-login-fix.sh                 # apply
@@ -35,9 +37,11 @@ DRY_RUN=0
 NO_VIDEO=0
 EDID_SRC=""
 CONNECTOR=""
+INTEL_CARD=""
+DP_DISABLE=()
 
 usage() {
-    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 for arg in "$@"; do
@@ -62,32 +66,77 @@ if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     exit 1
 fi
 
+find_intel_card() {
+    local card drv
+    for card in /sys/class/drm/card*; do
+        [[ "$card" =~ /card[0-9]+$ ]] || continue
+        [ -e "$card/device/driver" ] || continue
+        drv=$(basename "$(readlink -f "$card/device/driver" 2>/dev/null || true)")
+        case "$drv" in
+            i915|xe)
+                INTEL_CARD=$(basename "$card")
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+valid_edid() {
+    local edid="$1" header
+    [ -r "$edid" ] || return 1
+    header=$(head -c 8 "$edid" | od -An -tx1 | tr -d ' \n')
+    [ "$header" = "00ffffffffffff00" ]
+}
+
 find_panel() {
-    local st dir edid header
-    # Prefer a connected eDP panel with a valid EDID header.
+    local st edid dir
+    # Prefer the connected eDP panel on the Intel GPU card.
+    if find_intel_card; then
+        for st in /sys/class/drm/"${INTEL_CARD}"-eDP-*/status; do
+            [ -f "$st" ] || continue
+            [ "$(cat "$st" 2>/dev/null)" = "connected" ] || continue
+            edid="${st%/status}/edid"
+            valid_edid "$edid" || continue
+            dir=$(dirname "$st")
+            CONNECTOR=$(basename "$dir" | sed -E 's/^card[0-9]+-//')
+            EDID_SRC="$edid"
+            return 0
+        done
+    fi
+    # Fallback: any connected eDP panel with a valid EDID.
     for st in /sys/class/drm/card*-eDP-*/status; do
         [ -f "$st" ] || continue
         [ "$(cat "$st" 2>/dev/null)" = "connected" ] || continue
         edid="${st%/status}/edid"
-        [ -r "$edid" ] || continue
-        header=$(head -c 8 "$edid" | od -An -tx1 | tr -d ' \n')
-        [ "$header" = "00ffffffffffff00" ] || continue
+        valid_edid "$edid" || continue
         dir=$(dirname "$st")
         CONNECTOR=$(basename "$dir" | sed -E 's/^card[0-9]+-//')
         EDID_SRC="$edid"
         return 0
     done
-    # Fallback: any eDP panel with a valid EDID.
-    for edid in /sys/class/drm/card*-eDP-*/edid; do
-        [ -r "$edid" ] || continue
-        header=$(head -c 8 "$edid" | od -An -tx1 | tr -d ' \n')
-        [ "$header" = "00ffffffffffff00" ] || continue
-        dir=$(dirname "$edid")
-        CONNECTOR=$(basename "$dir" | sed -E 's/^card[0-9]+-//')
-        EDID_SRC="$edid"
-        return 0
-    done
     return 1
+}
+
+# The first two DP outputs of the Intel GPU are the unused USB-C/Thunderbolt
+# ports; the higher-numbered ones include the physical display connector.
+# Their absolute numbers depend on the order nvidia-drm and i915 probe, so
+# resolve them from sysfs instead of hard-coding DP-1/DP-2.
+find_unused_dp() {
+    local p name
+    DP_DISABLE=()
+    find_intel_card || return 1
+    while read -r p; do
+        [ -n "$p" ] || continue
+        [ -e "$p" ] || continue
+        name=${p##*/}
+        name=${name#"${INTEL_CARD}"-}
+        DP_DISABLE+=("$name")
+    done < <(ls -d /sys/class/drm/"${INTEL_CARD}"-DP-* 2>/dev/null | sort -t- -k3,3n)
+    if [ "${#DP_DISABLE[@]}" -gt 2 ]; then
+        DP_DISABLE=("${DP_DISABLE[@]:0:2}")
+    fi
+    [ "${#DP_DISABLE[@]}" -gt 0 ]
 }
 
 apply_updates() {
@@ -122,11 +171,21 @@ if ! find_panel; then
     log "         The EDID part will be skipped; the video=DP fix can still be applied."
 fi
 
+if [ "$NO_VIDEO" -eq 0 ]; then
+    if ! find_unused_dp; then
+        log "WARNING: no Intel DP outputs were found; the video=DP part will be skipped."
+    fi
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
     log "Detected panel: ${CONNECTOR:-<none>} (${EDID_SRC:-<none>})"
     [ -n "$EDID_SRC" ] && log "Would install EDID: $FW"
     [ -n "$EDID_SRC" ] && log "Would write: $GRUB_EDID"
-    [ "$NO_VIDEO" -eq 0 ] && log "Would write: $GRUB_DP (video=DP-1:d video=DP-2:d)"
+    if [ "$NO_VIDEO" -eq 0 ] && [ "${#DP_DISABLE[@]}" -gt 0 ]; then
+        args=""
+        for c in "${DP_DISABLE[@]}"; do args+=" video=${c}:d"; done
+        log "Would write: $GRUB_DP (${args# })"
+    fi
     [ -n "$EDID_SRC" ] && log "Would write: $HOOK"
     log "Would run: update-initramfs -u -k all; update-grub"
     [ "$WITH_DOCKER" -eq 1 ] && log "Would disable: docker.service containerd.service"
@@ -169,18 +228,22 @@ else
 fi
 
 # 2) Disable unused Intel USB-C/Thunderbolt DP outputs
-if [ "$NO_VIDEO" -eq 0 ] && ls /sys/class/drm/card*-DP-1 >/dev/null 2>&1; then
-    cat > "$GRUB_DP" <<'EOF'
-# Disable unused Intel USB-C/Thunderbolt DP outputs (DP-1/DP-2).
-# Each probe causes 32 DP AUX timeouts (~0.67 s), which slows every full
-# xrandr query. Physical HDMI / mini-DP ports are on the NVIDIA GPU.
-GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT video=DP-1:d video=DP-2:d"
-EOF
+if [ "$NO_VIDEO" -eq 0 ] && [ "${#DP_DISABLE[@]}" -gt 0 ]; then
+    {
+        echo "# Disable unused Intel USB-C/Thunderbolt DP outputs (${DP_DISABLE[*]})."
+        echo "# Connector names are detected from /sys/class/drm: they change when"
+        echo "# nvidia-drm and i915 register in a different order after kernel updates."
+        echo "# Each probe causes 32 DP AUX timeouts (~0.67 s), which slows every full"
+        echo "# xrandr query. Physical HDMI / mini-DP ports are not touched."
+        printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT'
+        for c in "${DP_DISABLE[@]}"; do printf ' video=%s:d' "$c"; done
+        printf '"\n'
+    } > "$GRUB_DP"
     chmod 644 "$GRUB_DP"
-    log "Disabled unused Intel DP-1/DP-2 outputs."
+    log "Disabled unused Intel ${DP_DISABLE[*]} outputs."
 else
     rm -f "$GRUB_DP"
-    [ "$NO_VIDEO" -eq 0 ] && log "Intel DP-1 not found; skipping the video=DP fix."
+    [ "$NO_VIDEO" -eq 0 ] && log "Intel DP outputs not found; skipping the video=DP fix."
 fi
 
 # 3) Optional: keep Docker from starting at boot
